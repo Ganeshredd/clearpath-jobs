@@ -14,7 +14,18 @@ const { runJobBoards } = require('./job-boards');
 const app  = express();
 const PORT = process.env.PORT || 3001;
 const JWT_SECRET = process.env.JWT_SECRET || 'clearpath-os-dev-secret';
-const CLAUDE_KEY = process.env.ANTHROPIC_API_KEY || '';
+// AI provider: configured only through environment variables (see README)
+const AI_KEY = process.env.AI_API_KEY || '';
+const AI_URL = process.env.AI_API_URL || '';
+const AI_MODEL = process.env.AI_MODEL || '';
+let AI_HEADERS = {};
+try { AI_HEADERS = JSON.parse(process.env.AI_HEADERS || '{}'); } catch (e) { console.warn('AI_HEADERS is not valid JSON; ignoring it'); }
+const aiReady = () => !!(AI_KEY && AI_URL && AI_MODEL);
+const AI_NOT_READY = 'AI is not configured: set AI_API_URL, AI_MODEL and AI_API_KEY';
+function aiPost(body, timeout) {
+  return axios.post(AI_URL, { model: AI_MODEL, ...body },
+    { headers: { 'x-api-key': AI_KEY, 'content-type': 'application/json', ...AI_HEADERS }, timeout });
+}
  
 app.use(cors({ origin: '*', credentials: true }));
 app.use(express.json({ limit: '10mb' }));
@@ -963,7 +974,7 @@ app.delete('/api/applications/:id', requireAuth, async (req,res) => {
 app.post('/api/resumes/generate', requireAuth, async (req,res) => {
   const { job_id,job_title,company,job_description,type } = req.body;
   if (!job_description) return res.status(400).json({error:'job_description required'});
-  if (!CLAUDE_KEY) return res.status(503).json({error:'Add ANTHROPIC_API_KEY to Railway env vars'});
+  if (!aiReady()) return res.status(503).json({error:AI_NOT_READY});
  
   let up = { name:'Candidate', skills:'', summary:'', title:'' };
   if (dbAvailable) { try { const r=await db.query('SELECT * FROM users WHERE id=$1',[req.user.userId]); if (r.rows.length) up=r.rows[0]; } catch(e) {} }
@@ -974,9 +985,8 @@ app.post('/api/resumes/generate', requireAuth, async (req,res) => {
     : 'You are an expert career coach. Write a compelling 3-paragraph cover letter directly addressing job requirements, highlighting cybersecurity experience, showing genuine enthusiasm. Avoid clichés. Be specific.';
  
   try {
-    const aiRes = await axios.post('https://api.anthropic.com/v1/messages',
-      { model:'claude-sonnet-4-20250514', max_tokens:1500, system, messages:[{ role:'user', content:`JOB: ${job_title||'Security Role'} at ${company||'Company'}\n\nJD:\n${job_description.slice(0,2000)}\n\nCANDIDATE:\nName: ${up.name||'Candidate'}\nTitle: ${up.title||'Security Professional'}\nSkills: ${up.skills||''}\nSummary: ${up.summary||''}\n\nGenerate tailored ${isResume?'resume':'cover letter'}.` }] },
-      { headers:{'x-api-key':CLAUDE_KEY,'anthropic-version':'2023-06-01','content-type':'application/json'}, timeout:30000 }
+    const aiRes = await aiPost(
+      { max_tokens:1500, system, messages:[{ role:'user', content:`JOB: ${job_title||'Security Role'} at ${company||'Company'}\n\nJD:\n${job_description.slice(0,2000)}\n\nCANDIDATE:\nName: ${up.name||'Candidate'}\nTitle: ${up.title||'Security Professional'}\nSkills: ${up.skills||''}\nSummary: ${up.summary||''}\n\nGenerate tailored ${isResume?'resume':'cover letter'}.` }] }, 30000
     );
     const content = aiRes.data.content?.[0]?.text||'';
     let token = uuidv4().replace(/-/g,'');
@@ -1028,13 +1038,12 @@ app.get('/api/track/:token/stats', requireAuth, async (req,res) => {
 app.post('/api/ai/answer', requireAuth, async (req,res) => {
   const { question, job_context } = req.body;
   if (!question) return res.status(400).json({error:'question required'});
-  if (!CLAUDE_KEY) return res.status(503).json({error:'Add ANTHROPIC_API_KEY to env vars'});
+  if (!aiReady()) return res.status(503).json({error:AI_NOT_READY});
   let up = {};
   if (dbAvailable) { try { const r=await db.query('SELECT title,yoe,skills,summary FROM users WHERE id=$1',[req.user.userId]); if (r.rows.length) up=r.rows[0]; } catch(e) {} }
   try {
-    const aiRes=await axios.post('https://api.anthropic.com/v1/messages',
-      { model:'claude-sonnet-4-20250514', max_tokens:600, system:'You are an expert cybersecurity career coach. Give a strong STAR-method answer. Be concise (150-250 words). Cybersecurity context.', messages:[{role:'user',content:`Candidate: ${up.title||'Security Pro'}, ${up.yoe||''}yrs, skills: ${up.skills||'security'}.${job_context?'\nContext: '+job_context:''}\n\nQuestion: "${question}"\n\nGive a strong tailored answer.`}] },
-      { headers:{'x-api-key':CLAUDE_KEY,'anthropic-version':'2023-06-01','content-type':'application/json'}, timeout:20000 }
+    const aiRes=await aiPost(
+      { max_tokens:600, system:'You are an expert cybersecurity career coach. Give a strong STAR-method answer. Be concise (150-250 words). Cybersecurity context.', messages:[{role:'user',content:`Candidate: ${up.title||'Security Pro'}, ${up.yoe||''}yrs, skills: ${up.skills||'security'}.${job_context?'\nContext: '+job_context:''}\n\nQuestion: "${question}"\n\nGive a strong tailored answer.`}] }, 20000
     );
     res.json({ answer:aiRes.data.content?.[0]?.text||'' });
   } catch(e) { res.status(500).json({error:'AI failed'}); }
@@ -1043,13 +1052,12 @@ app.post('/api/ai/answer', requireAuth, async (req,res) => {
 // AI MOCK INTERVIEW
 app.post('/api/ai/interview', requireAuth, async (req,res) => {
   const { role,company,type,history,answer } = req.body;
-  if (!CLAUDE_KEY) return res.status(503).json({error:'Add ANTHROPIC_API_KEY to env vars'});
+  if (!aiReady()) return res.status(503).json({error:AI_NOT_READY});
   try {
     const messages=(history||[]).concat(answer?[{role:'user',content:answer}]:[]);
     if (!messages.length) messages.push({role:'user',content:`Start a ${type||'mixed'} interview for ${role||'Security Engineer'}${company?' at '+company:''}.`});
-    const aiRes=await axios.post('https://api.anthropic.com/v1/messages',
-      { model:'claude-sonnet-4-20250514', max_tokens:500, system:'You are a tough but fair cybersecurity interviewer. Ask one question at a time. After each answer, give brief feedback then ask the next. For the last question give scores: Communication/10, Technical Depth/10, Conciseness/10, STAR Structure/10.', messages },
-      { headers:{'x-api-key':CLAUDE_KEY,'anthropic-version':'2023-06-01','content-type':'application/json'}, timeout:20000 }
+    const aiRes=await aiPost(
+      { max_tokens:500, system:'You are a tough but fair cybersecurity interviewer. Ask one question at a time. After each answer, give brief feedback then ask the next. For the last question give scores: Communication/10, Technical Depth/10, Conciseness/10, STAR Structure/10.', messages }, 20000
     );
     res.json({ response:aiRes.data.content?.[0]?.text||'' });
   } catch(e) { res.status(500).json({error:'AI failed'}); }
@@ -1082,6 +1090,24 @@ app.get('/api/apply/stream', (req,res) => {
 });
  
 // CATCH-ALL
+// AI text for the web app: the server holds the key, so the browser never sees it.
+// Limited to 20 requests per IP address every 10 minutes.
+const aiHits = new Map();
+app.post('/api/ai/complete', async (req, res) => {
+  if (!aiReady()) return res.status(503).json({ error: AI_NOT_READY });
+  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip;
+  const now = Date.now(), hits = (aiHits.get(ip) || []).filter(t => now - t < 600000);
+  if (hits.length >= 20) return res.status(429).json({ error: 'Too many AI requests. Try again in a few minutes.' });
+  hits.push(now); aiHits.set(ip, hits);
+  const { system, message, max_tokens } = req.body || {};
+  if (!message) return res.status(400).json({ error: 'message required' });
+  try {
+    const r = await aiPost({ max_tokens: Math.min(Number(max_tokens) || 1000, 1500), system: String(system || '').slice(0, 4000),
+      messages: [{ role: 'user', content: String(message).slice(0, 12000) }] }, 30000);
+    res.json({ text: (r.data.content || []).filter(b => b.type === 'text').map(b => b.text).join('') });
+  } catch (e) { res.status(500).json({ error: 'AI request failed' }); }
+});
+
 app.get('*', (req,res) => { if (!req.path.startsWith('/api')) res.sendFile(path.join(__dirname,'public','index.html')); });
  
 // BOOT

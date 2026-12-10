@@ -3,7 +3,7 @@
 - 🔍 Live jobs from 130+ company career APIs (Greenhouse, Lever, Ashby, Workday, SmartRecruiters...)
 - ⚡ No Competition — jobs posted < 6 hours ago
 - 📋 Application pipeline (Saved → Applied → Interview → Offer)
-- 🤖 AI resume generator + cover letter (Claude API)
+- 🤖 AI resume generator + cover letter
 - 💡 AI quick answer for interview questions
 - 🎯 AI mock interview with scoring
 - 🔗 Trackable resume links (know when recruiter opens)
@@ -17,7 +17,8 @@
 2. Go to railway.app → New Project → Deploy from GitHub
 3. Add PostgreSQL: New → Database → PostgreSQL
 4. Set env vars (Variables tab):
-   - `ANTHROPIC_API_KEY` — from console.anthropic.com
+   - `AI_API_URL`, `AI_MODEL`, `AI_API_KEY` — your AI provider's endpoint, model name and key
+   - `AI_HEADERS` (optional) — extra request headers your provider needs, as JSON
    - `JWT_SECRET` — any long random string
 5. Done — auto-deploys on every push
 
